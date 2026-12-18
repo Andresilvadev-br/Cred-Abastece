@@ -23,6 +23,7 @@ const clean = (value) => String(value ?? '').replace(/[&<>"']/g, (c) => ({'&':'&
 const number = (value, digits = 1) => value.toLocaleString('pt-BR', { maximumFractionDigits: digits });
 const money = (value) => value.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 const showDate = (value) => value ? value.split('-').reverse().join('/') : '—';
+const periods = [7, 15, 30, 90].map((days) => ({ id: String(days), name: `Últimos ${days} dias` }));
 const pages = { painel:'Painel', veiculos:'Veículos', abastecimentos:'Abastecimentos', motoristas:'Motoristas', configuracoes:'Configurações' };
 
 let localFleet;
@@ -36,6 +37,7 @@ let account = null;
 let sessionReady = false;
 let data = demoData();
 let vehicleFilter = '';
+let periodFilter = '';
 let submitForm;
 let formBusy = false;
 let saving = false;
@@ -68,6 +70,7 @@ function setAccount(session) {
   account = session;
   data = session ? session.fleet : demoData();
   vehicleFilter = '';
+  periodFilter = '';
 }
 
 async function save(next) {
@@ -155,12 +158,72 @@ function demoNotice() {
   return '<div class="demo"><span>Frota de exemplo. Crie sua conta para cadastrar seus veículos.</span>' + button('register','Criar conta',null,'ghost') + '</div>';
 }
 
+function historySelection() {
+  const today = new Date();
+  const end = dateKey(today);
+  const start = new Date(today);
+  start.setDate(today.getDate() - (Number(periodFilter) || 1) + 1);
+  const beginning = dateKey(start);
+  const entries = data.fuel.filter((entry) =>
+    (!vehicleFilter || entry.vehicle === vehicleFilter) &&
+    (!periodFilter || (entry.date >= beginning && entry.date <= end)));
+  return { entries: ordered(entries).reverse(), beginning, end };
+}
+
 function history() {
-  const entries = ordered(data.fuel).reverse().filter((entry) => !vehicleFilter || entry.vehicle === vehicleFilter);
+  const { entries } = historySelection();
   const items = entries.map((entry) => `<article class="panel list-item"><div><b>${clean(data.vehicles.find((vehicle) => vehicle.id === entry.vehicle)?.name)}</b><small>${showDate(entry.date)} · ${driverName(entry.driver)} · ${number(entry.km,0)} km</small><small>${entry.full ? 'Tanque cheio' : 'Abastecimento parcial'}</small></div><div class="amount"><b>${money(entry.cost)}</b><small>${number(entry.liters,3)} L</small></div><div class="actions">${button('edit-fuel','Editar',null,'ghost',entry.id)}${button('delete-fuel','Excluir',null,'ghost',entry.id)}</div></article>`).join('');
-  return heading('Abastecimentos','Consulte o histórico e filtre por veículo.') +
-    `<div class="filter"><label for="vehicle-filter">Veículo</label><select id="vehicle-filter"><option value="">Todos os veículos</option>${options(data.vehicles,vehicleFilter)}</select></div>
-    <div class="list">${items || '<div class="panel empty"><h2>Nenhum abastecimento registrado</h2><p>Os lançamentos aparecem aqui após o registro.</p></div>'}</div>`;
+  const empty = data.fuel.length
+    ? '<div class="panel empty"><h2>Nenhum abastecimento encontrado</h2><p>Selecione outro veículo ou período.</p></div>'
+    : '<div class="panel empty"><h2>Nenhum abastecimento registrado</h2><p>Os lançamentos aparecem aqui após o registro.</p></div>';
+  return heading('Abastecimentos','Consulte o histórico por veículo e período.') +
+    `<div class="history-filters">
+      <div>
+        <label for="vehicle-filter">Veículo</label>
+        <select id="vehicle-filter"><option value="">Todos os veículos</option>${options(data.vehicles,vehicleFilter)}</select>
+      </div>
+      <div>
+        <label for="period-filter">Período</label>
+        <select id="period-filter"><option value="">Todo o período</option>${options(periods,periodFilter)}</select>
+      </div>
+      ${entries.length ? button('export-pdf','Exportar PDF',null,'primary') : ''}
+    </div>
+    <div class="list">${items || empty}</div>`;
+}
+
+function exportHistoryPdf() {
+  const { entries, beginning, end } = historySelection();
+  if (!entries.length) return;
+  const vehicles = new Map(data.vehicles.map((vehicle) => [vehicle.id, vehicle.name]));
+  const selectedVehicle = vehicles.get(vehicleFilter) ?? 'Todos os veículos';
+  const period = periodFilter ? showDate(beginning) + ' a ' + showDate(end) : 'Todo o período';
+  const totals = entries.reduce((sum, entry) => ({
+    liters: sum.liters + entry.liters,
+    cost: sum.cost + entry.cost,
+  }), { liters: 0, cost: 0 });
+  const rows = entries.map((entry) => `<tr>
+    <td>${showDate(entry.date)}</td>
+    <td>${clean(vehicles.get(entry.vehicle))}</td>
+    <td>${driverName(entry.driver)}</td>
+    <td>${number(entry.km,0)}</td>
+    <td>${number(entry.liters,3)}</td>
+    <td>${money(entry.cost)}</td>
+  </tr>`).join('');
+  el('fuel-report')?.remove();
+  const report = document.createElement('article');
+  report.id = 'fuel-report';
+  report.innerHTML = `<header>
+    <p>Cred Abastece${account ? '' : ' · Demonstração'}</p>
+    <h1>Relatório de abastecimentos</h1>
+    <p>Veículo: ${clean(selectedVehicle)} · Período: ${period}</p>
+    <p>Registros: ${entries.length} · Total abastecido: ${number(totals.liters,3)} L · Total gasto: ${money(totals.cost)}</p>
+  </header>
+  <table>
+    <thead><tr><th>Data</th><th>Veículo</th><th>Motorista</th><th>Odômetro (km)</th><th>Litros</th><th>Valor</th></tr></thead>
+    <tbody>${rows}</tbody>
+  </table>`;
+  document.body.append(report);
+  window.print();
 }
 
 function drivers() {
@@ -177,6 +240,7 @@ function settings() {
 }
 
 function render() {
+  el('fuel-report')?.remove();
   const requested = location.hash.slice(1);
   const page = Object.hasOwn(pages, requested) ? requested : 'painel';
   el('location').textContent = pages[page];
@@ -357,6 +421,7 @@ const actions = {
   },
   category,
   export: exportBackup,
+  'export-pdf': exportHistoryPdf,
   import: () => el('import').click(),
   'import-local': async () => {
     if (!confirm('Copiar os dados deste navegador e substituir os registros atuais da conta?')) return;
@@ -418,11 +483,12 @@ form.addEventListener('submit',async (event) => {
 });
 
 main.addEventListener('change',(event) => {
-  if (event.target.id === 'vehicle-filter') {
-    vehicleFilter = event.target.value;
-    render();
-    el('vehicle-filter').focus();
-  }
+  const { id, value } = event.target;
+  if (id === 'vehicle-filter') vehicleFilter = value;
+  else if (id === 'period-filter') periodFilter = value;
+  else return;
+  render();
+  el(id).focus();
 });
 
 el('import').addEventListener('change',async (event) => {
