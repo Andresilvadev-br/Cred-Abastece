@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#1b201e">
+  <title>Cred Abastece · Gestão de frota</title>
+  <link rel="stylesheet" href="styles.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <aside class="sidebar">
+    <a href="#painel" class="brand"><span class="brand-icon" data-icon="fuel"></span><span>Cred <b>Abastece</b><small>GESTÃO DE FROTA</small></span></a>
+    <nav aria-label="Navegação principal">
+      <a href="#painel" data-page="painel"><span data-icon="grid"></span>Painel</a>
+      <a href="#veiculos" data-page="veiculos"><span data-icon="car"></span>Veículos</a>
+      <a href="#abastecimentos" data-page="abastecimentos"><span data-icon="fuel"></span>Abastecimentos</a>
+      <a href="#motoristas" data-page="motoristas"><span data-icon="user"></span>Motoristas</a>
+    </nav>
+    <a href="#configuracoes" class="settings" data-page="configuracoes"><span data-icon="settings"></span>Configurações</a>
+  </aside>
+  <div class="shell">
+    <header class="top"><div class="location"><span data-icon="grid"></span><span>Frota</span><span class="slash">/</span><strong id="location"></strong></div><button class="button primary top-add" data-action="fuel"><span data-icon="plus"></span><span>Novo abastecimento</span></button></header>
+    <main id="main"></main>
+    <footer>Cred Abastece <span>•</span> Gestão de frota</footer>
+  </div>
+  <dialog id="dialog"><form id="form"><div class="dialog-head"><h2 id="dialog-title"></h2><button type="button" class="icon-button" data-action="close" aria-label="Fechar">×</button></div><div id="fields" class="fields"></div><p id="form-error" role="alert"></p><div class="dialog-actions"><button type="button" class="button" data-action="close">Cancelar</button><button class="button primary">Salvar</button></div></form></dialog>
+  <div id="toast" role="status"></div>
+  <input id="import" type="file" accept=".json,application/json" hidden>
+</body>
+</html>
