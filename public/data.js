@@ -61,23 +61,28 @@ export function validateBackup(data) {
   const chronology = (date) => string(date) && /^\d{4}-\d{2}-\d{2}$/.test(date) &&
     !Number.isNaN(Date.parse(date)) && new Date(date).toISOString().slice(0,10) === date;
   const unique = (items) => new Set(items.map((item) => item.id)).size === items.length;
-  const valid = data?.version === 1 &&
-    Array.isArray(data.categories) && ['Caminhão','Carro'].every((name) => data.categories.includes(name)) &&
-    data.categories.every((name) => string(name) && Boolean(name.trim())) &&
-    Array.isArray(data.drivers) && data.drivers.every((item) => named(item) && string(item.phone)) && unique(data.drivers) &&
-    Array.isArray(data.vehicles) && data.vehicles.every((item) => named(item) && string(item.plate) && data.categories.includes(item.category) &&
-      odometer(item.km) && (item.driver === '' || data.drivers.some((driver) => driver.id === item.driver))) && unique(data.vehicles) &&
-    Array.isArray(data.fuel) && data.fuel.every((entry) => entry && string(entry.id) && Boolean(entry.id) && chronology(entry.date) &&
+  const invalid = () => { throw Error('O arquivo não é um backup válido do Cred Abastece.'); };
+  if (data?.version !== 1 || !Array.isArray(data.categories) || !Array.isArray(data.drivers) ||
+      !Array.isArray(data.vehicles) || !Array.isArray(data.fuel)) invalid();
+  const categories = new Set(data.categories);
+  if (!categories.has('Caminhão') || !categories.has('Carro') ||
+      !data.categories.every((name) => string(name) && Boolean(name.trim()))) invalid();
+  if (!data.drivers.every((item) => named(item) && string(item.phone)) || !unique(data.drivers)) invalid();
+  const driverIds = new Set(data.drivers.map(({id}) => id));
+  const validDriver = (driver) => driver === '' || driverIds.has(driver);
+  if (!data.vehicles.every((item) => named(item) && string(item.plate) && categories.has(item.category) &&
+      odometer(item.km) && validDriver(item.driver)) || !unique(data.vehicles)) invalid();
+  const initialKm = new Map(data.vehicles.map(({id,km}) => [id,km]));
+  if (!data.fuel.every((entry) => entry && string(entry.id) && Boolean(entry.id) && chronology(entry.date) &&
       odometer(entry.km) && entry.liters > 0 && Number.isFinite(entry.liters) && nonNegative(entry.cost) &&
       typeof entry.full === 'boolean' && nonNegative(entry.created) &&
-      data.vehicles.some((item) => item.id === entry.vehicle && item.km <= entry.km) &&
-      (entry.driver === '' || data.drivers.some((driver) => driver.id === entry.driver))) && unique(data.fuel);
-  if (!valid) throw Error('O arquivo não é um backup válido do Cred Abastece.');
-  for (const vehicle of data.vehicles) {
-    const logs = ordered(data.fuel.filter((entry) => entry.vehicle === vehicle.id));
-    if (logs.some((entry,index) => index > 0 && entry.km < logs[index - 1].km)) {
-      throw Error('O backup contém uma sequência inválida de quilometragem.');
-    }
+      initialKm.has(entry.vehicle) && initialKm.get(entry.vehicle) <= entry.km && validDriver(entry.driver)) ||
+      !unique(data.fuel)) invalid();
+
+  const previousKm = new Map(initialKm);
+  for (const entry of ordered(data.fuel)) {
+    if (entry.km < previousKm.get(entry.vehicle)) throw Error('O backup contém uma sequência inválida de quilometragem.');
+    previousKm.set(entry.vehicle,entry.km);
   }
   return data;
 }

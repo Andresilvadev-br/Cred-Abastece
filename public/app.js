@@ -1,4 +1,4 @@
-import { average, dateKey, demoData, emptyData, ordered, validateBackup, weekStart } from './data.js';
+import { average, dateKey, demoData, ordered, validateBackup, weekStart } from './data.js';
 
 const icons = {
   grid: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
@@ -25,18 +25,20 @@ const money = (value) => value.toLocaleString('pt-BR', { style: 'currency', curr
 const showDate = (value) => value ? value.split('-').reverse().join('/') : '—';
 const pages = { painel:'Painel', veiculos:'Veículos', abastecimentos:'Abastecimentos', motoristas:'Motoristas', configuracoes:'Configurações' };
 
-let savedData;
-let loadError = '';
+let localFleet;
 try {
   const stored = localStorage.getItem(storageKey);
-  if (stored) savedData = validateBackup(JSON.parse(stored));
+  if (stored) localFleet = validateBackup(JSON.parse(stored));
 } catch {
-  loadError = 'Os registros salvos não puderam ser carregados. Restaure um backup em Configurações.';
+  // A versão anterior continua armazenada para recuperação manual.
 }
-let demo = !savedData;
-let data = savedData ?? demoData();
+let account = null;
+let sessionReady = false;
+let data = demoData();
 let vehicleFilter = '';
 let submitForm;
+let formBusy = false;
+let saving = false;
 let toastTimer;
 
 function notify(message) {
@@ -45,17 +47,48 @@ function notify(message) {
   toastTimer = setTimeout(() => { el('toast').textContent = ''; }, 5000);
 }
 
-function save(next, useReal = !demo) {
-  if (useReal) {
-    try {
-      localStorage.setItem(storageKey, JSON.stringify(next));
-    } catch {
-      throw Error('O navegador não conseguiu salvar. Verifique se o armazenamento está disponível.');
-    }
+async function api(route, method = 'GET', payload) {
+  const response = await fetch('/api/' + route, {
+    method,
+    ...(payload === undefined ? {} : {
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  }).catch(() => { throw Error('Sem conexão com o serviço. Verifique a internet e tente novamente.'); });
+  const result = await response.json().catch(() => null);
+  if (!response.ok || !result) {
+    const error = Error(result?.error ?? 'O serviço de contas está indisponível.');
+    error.status = response.status;
+    throw error;
   }
-  data = next;
-  demo = !useReal;
-  if (useReal) loadError = '';
+  return result;
+}
+
+function setAccount(session) {
+  account = session;
+  data = session ? session.fleet : demoData();
+  vehicleFilter = '';
+}
+
+async function save(next) {
+  if (!account || saving) throw Error('Aguarde o carregamento da sua conta ou entre novamente.');
+  saving = true;
+  const activeAccount = account;
+  try {
+    const result = await api('fleet', 'PUT', { fleet: next, accountId: activeAccount.id, revision: activeAccount.revision });
+    if (account === activeAccount) {
+      account.revision = result.revision;
+      data = next;
+    }
+  } catch (error) {
+    if (error.status === 401) {
+      setAccount(null);
+      render();
+    }
+    throw error;
+  } finally {
+    saving = false;
+  }
 }
 
 function button(action, label, icon, style = '', id = '') {
@@ -117,7 +150,9 @@ function dashboard() {
 }
 
 function demoNotice() {
-  return demo ? '<div class="demo"><span>' + (loadError || 'Modo demonstração · os dados de exemplo não são salvos') + '</span>' + button('start','Usar minha frota',null,'ghost') + '</div>' : '';
+  if (account) return '';
+  if (!sessionReady) return '<div class="demo" role="status">Carregando sua conta…</div>';
+  return '<div class="demo"><span>Frota de exemplo. Crie sua conta para cadastrar seus veículos.</span>' + button('register','Criar conta',null,'ghost') + '</div>';
 }
 
 function history() {
@@ -136,7 +171,8 @@ function drivers() {
 function settings() {
   return heading('Configurações','Gerencie as categorias e os seus dados.') +
     `<section class="panel"><h2>Categorias de veículos</h2><div class="tags">${data.categories.map((name) => '<span class="badge">' + clean(name) + '</span>').join('')}</div>${button('category','Nova categoria','plus')}</section>
-    <section class="panel"><h2>Backup dos registros</h2><p>Os dados reais ficam neste navegador e dispositivo. Exporte uma cópia para guardá-los ou transferi-los.</p><div class="actions">${button('export','Exportar backup')}${button('import','Restaurar backup')}</div></section>
+    <section class="panel"><h2>Backup dos registros</h2><p>Exporte uma cópia dos registros da sua conta para guardar ou restaurar quando precisar.</p><div class="actions">${button('export','Exportar backup')}${button('import','Restaurar backup')}${localFleet && account ? button('import-local','Importar dados deste navegador') : ''}</div></section>
+    ${account ? `<section class="panel"><h2>Minha conta</h2><p>${clean(account.email)}</p>${button('logout','Sair da conta')}</section>` : ''}
     <section class="panel"><h2>Como o consumo é calculado</h2><p>A média divide os quilômetros percorridos pelos litros abastecidos entre dois registros com tanque cheio. Se houver abastecimentos parciais no intervalo, seus litros entram na conta. O primeiro tanque cheio serve como referência. O resumo semanal soma os litros abastecidos desde segunda-feira.</p></section>`;
 }
 
@@ -144,6 +180,10 @@ function render() {
   const requested = location.hash.slice(1);
   const page = Object.hasOwn(pages, requested) ? requested : 'painel';
   el('location').textContent = pages[page];
+  const accountButton = el('account-button');
+  accountButton.dataset.action = account ? 'account' : 'login';
+  accountButton.lastElementChild.textContent = account ? 'Minha conta' : 'Entrar';
+  accountButton.disabled = !sessionReady;
   document.querySelectorAll('[data-page]').forEach((link) => {
     const active = link.dataset.page === page;
     link.classList.toggle('active', active);
@@ -172,17 +212,18 @@ function choose(label, name, items, selected, placeholder = '') {
   return `<label>${label}<select name="${name}">${placeholder}${options(items,selected)}</select></label>`;
 }
 
-function openForm(title, fields, handler) {
+function openForm(title, fields, handler, submitLabel = 'Salvar') {
   el('dialog-title').textContent = title;
   el('fields').innerHTML = fields;
   el('form-error').textContent = '';
   submitForm = handler;
-  dialog.showModal();
+  el('form-submit').textContent = submitLabel;
+  if (!dialog.open) dialog.showModal();
 }
 
 function replace(collection, item) {
   const items = data[collection].filter(({id}) => id !== item.id);
-  save({ ...data, [collection]: [...items, item] });
+  return save({ ...data, [collection]: [...items, item] });
 }
 
 function saveVehicle(id) {
@@ -200,7 +241,7 @@ function saveVehicle(id) {
       if (!name) throw Error('Informe o nome do veículo.');
       if (plate && data.vehicles.some((item) => item.id !== id && item.plate === plate)) throw Error('Já existe um veículo com esta placa.');
       if (vehicle && vehicleLogs(id)[0]?.km < km) throw Error('O odômetro inicial deve ser igual ou menor que o primeiro registro.');
-      replace('vehicles',{id:vehicle?.id ?? crypto.randomUUID(),name,plate,km,category:values.get('category'),driver:values.get('driver')});
+      return replace('vehicles',{id:vehicle?.id ?? crypto.randomUUID(),name,plate,km,category:values.get('category'),driver:values.get('driver')});
     });
 }
 
@@ -212,7 +253,7 @@ function saveDriver(id) {
     (values) => {
       const name = values.get('name').trim();
       if (!name) throw Error('Informe o nome do motorista.');
-      replace('drivers',{id:driver?.id ?? crypto.randomUUID(),name,phone:values.get('phone').trim()});
+      return replace('drivers',{id:driver?.id ?? crypto.randomUUID(),name,phone:values.get('phone').trim()});
     });
 }
 
@@ -242,7 +283,7 @@ function saveFuel(id) {
       if (km < vehicle.km || logs.some((item) => (item.date < date && item.km > km) || (item.date > date && item.km < km))) {
         throw Error('Confira o odômetro. A quilometragem deve respeitar a ordem das datas e o odômetro inicial.');
       }
-      replace('fuel',{id:entry?.id ?? crypto.randomUUID(), vehicle:vehicle.id, date, km, liters:Number(values.get('liters')),cost:Number(values.get('cost')),driver:values.get('driver'),full:values.has('full'),created:entry?.created ?? Date.now()});
+      return replace('fuel',{id:entry?.id ?? crypto.randomUUID(), vehicle:vehicle.id, date, km, liters:Number(values.get('liters')),cost:Number(values.get('cost')),driver:values.get('driver'),full:values.has('full'),created:entry?.created ?? Date.now()});
     });
   form.elements.vehicle.addEventListener('change', () => {
     form.elements.driver.value = data.vehicles.find((vehicle) => vehicle.id === form.elements.vehicle.value).driver;
@@ -254,15 +295,11 @@ function category() {
     const name = values.get('name').trim();
     if (!name) throw Error('Informe o nome da categoria.');
     if (data.categories.some((item) => item.localeCompare(name,'pt-BR',{sensitivity:'base'}) === 0)) throw Error('Já existe uma categoria com esse nome.');
-    save({...data,categories:[...data.categories,name]});
+    return save({...data,categories:[...data.categories,name]});
   });
 }
 
 function exportBackup() {
-  if (demo) {
-    notify('Use sua frota para exportar registros reais.');
-    return;
-  }
   const url = URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));
   const link = document.createElement('a');
   link.href = url;
@@ -271,16 +308,45 @@ function exportBackup() {
   setTimeout(() => URL.revokeObjectURL(url),1000);
 }
 
+function accountForm(register = false) {
+  const title = register ? 'Criar conta' : 'Entrar';
+  const fields =
+    field('E-mail','email','','required maxlength="254" autocomplete="email"','email') +
+    field('Senha','password','','required minlength="12" maxlength="128" autocomplete="' +
+      (register ? 'new-password' : 'current-password') + '"','password') +
+    '<small>Use uma senha de pelo menos 12 caracteres.</small>' +
+    '<div class="actions">' + button(register ? 'login' : 'register', register ? 'Já tenho conta' : 'Criar conta',null,'ghost') + '</div>';
+  openForm(title, fields, async (values) => {
+    const session = await api(register ? 'register' : 'login', 'POST', {
+      email: values.get('email'),
+      password: values.get('password'),
+    });
+    setAccount(session);
+    location.hash = 'painel';
+    return register ? 'Conta criada.' : 'Você entrou na sua conta.';
+  }, title);
+}
+
 const actions = {
+  login: () => accountForm(),
+  register: () => accountForm(true),
+  account: () => { location.hash = 'configuracoes'; },
+  logout: async () => {
+    await api('logout','POST');
+    setAccount(null);
+    location.hash = 'painel';
+    render();
+    notify('Você saiu da sua conta.');
+  },
   vehicle: () => saveVehicle(),
   'edit-vehicle': saveVehicle,
   driver: () => saveDriver(),
   'edit-driver': saveDriver,
   fuel: () => saveFuel(),
   'edit-fuel': saveFuel,
-  'delete-fuel': (id) => {
+  'delete-fuel': async (id) => {
     if (!confirm('Excluir este abastecimento? A média do veículo será recalculada.')) return;
-    save({...data,fuel:data.fuel.filter((entry) => entry.id !== id)});
+    await save({...data,fuel:data.fuel.filter((entry) => entry.id !== id)});
     render();
     notify('Abastecimento excluído.');
   },
@@ -290,43 +356,64 @@ const actions = {
     render();
   },
   category,
-  start: () => {
-    if (loadError && !confirm('Iniciar uma frota vazia e substituir os dados locais que não puderam ser carregados?')) return;
-    save(emptyData(),true);
-    vehicleFilter = '';
-    render();
-    notify('Sua frota está pronta para receber veículos.');
-  },
   export: exportBackup,
   import: () => el('import').click(),
+  'import-local': async () => {
+    if (!confirm('Copiar os dados deste navegador e substituir os registros atuais da conta?')) return;
+    await save(localFleet);
+    vehicleFilter = '';
+    render();
+    notify('Dados locais importados.');
+  },
   close: () => dialog.close(),
 };
 
-document.addEventListener('click',(event) => {
+const accountActions = new Set([
+  'vehicle','edit-vehicle','driver','edit-driver','fuel','edit-fuel','delete-fuel','category','export','import','import-local',
+]);
+let actionBusy = false;
+
+document.addEventListener('click',async (event) => {
   const target = event.target.closest('[data-action]');
-  if (target) {
+  if (target && !formBusy && !saving && !actionBusy) {
+    const action = target.dataset.action;
+    if (!sessionReady && action !== 'history') return;
+    actionBusy = true;
     try {
-      actions[target.dataset.action](target.dataset.id);
+      if (!account && accountActions.has(action)) accountForm(true);
+      else await actions[action](target.dataset.id);
     } catch (error) {
       notify(error.message);
+    } finally {
+      actionBusy = false;
     }
   }
-  const nav = event.target.closest('[data-page="abastecimentos"]');
-  if (nav) {
+  if (event.target.closest('[data-page="abastecimentos"]')) {
     vehicleFilter = '';
     render();
   }
 });
 
-form.addEventListener('submit',(event) => {
+dialog.addEventListener('cancel', (event) => {
+  if (formBusy) event.preventDefault();
+});
+
+form.addEventListener('submit',async (event) => {
   event.preventDefault();
+  if (formBusy) return;
+  formBusy = true;
+  el('form-submit').disabled = true;
+  el('form-error').textContent = '';
   try {
-    submitForm(new FormData(form));
+    const message = await submitForm(new FormData(form));
     dialog.close();
     render();
-    notify(demo ? 'Registro atualizado na demonstração.' : 'Registro salvo.');
+    notify(message || 'Registro salvo.');
   } catch (error) {
     el('form-error').textContent = error.message;
+  } finally {
+    formBusy = false;
+    el('form-submit').disabled = false;
   }
 });
 
@@ -342,10 +429,12 @@ el('import').addEventListener('change',async (event) => {
   const file = event.target.files[0];
   event.target.value = '';
   if (!file) return;
+  const importingAccount = account;
   try {
     const backup = validateBackup(JSON.parse(await file.text()));
-    if (!demo && !confirm('Restaurar este backup e substituir os registros atuais?')) return;
-    save(backup,true);
+    if (account !== importingAccount || !account) throw Error('Entre na mesma conta para restaurar o backup.');
+    if (!confirm('Restaurar este backup e substituir os registros atuais?')) return;
+    await save(backup);
     vehicleFilter = '';
     render();
     notify('Backup restaurado.');
@@ -358,4 +447,11 @@ window.addEventListener('hashchange',() => {
   render();
   window.scrollTo(0,0);
 });
+
 render();
+api('fleet').then(setAccount).catch((error) => {
+  if (error.status !== 401) notify(error.message);
+}).finally(() => {
+  sessionReady = true;
+  render();
+});
