@@ -4,6 +4,24 @@ Controle de abastecimento responsivo com cadastro de contas, veículos e motoris
 
 O resumo semanal começa na segunda-feira. A média em km/L usa a distância entre o primeiro e o último registro de tanque cheio e soma os litros dos abastecimentos após o primeiro até o último, inclusive.
 
+## Usar um projeto Cloudflare Workers existente
+
+Se o painel indicar que o projeto é um Worker com arquivos estáticos, publique a versão com a API no mesmo Worker:
+
+1. Em **Settings → Build**, mantenha a raiz do repositório, a branch de produção `main` e o comando de build vazio. Configure **Deploy command** como `npx wrangler deploy --config wrangler.worker.jsonc`. O nome no arquivo de configuração deve ser o mesmo do Worker que vai receber o deploy.
+2. Em **Deployments**, publique a versão mais recente. Assim que a versão com a API estiver ativa, abra **Settings → Bindings**, selecione **Add binding → D1 database**, use o nome `DB` e escolha o banco `cred-abastece`. Salve e publique a alteração. Aplique a [migração SQL](migrations/0001_accounts.sql) no banco uma vez antes de criar a primeira conta.
+3. Para preservar o vínculo em futuros deploys via Git, acrescente o bloco abaixo em `wrangler.worker.jsonc` no nível principal, ao lado de `assets`. Copie o **Database ID** no painel do banco D1. O ID identifica o banco e não concede acesso a ele. Inclua a vírgula entre os campos do JSON.
+
+   ```json
+   "d1_databases": [
+     {
+       "binding": "DB",
+       "database_name": "cred-abastece",
+       "database_id": "COLE_O_DATABASE_ID_AQUI"
+     }
+   ]
+   ```
+
 ## Publicar no Cloudflare Pages
 
 1. No Cloudflare, vá a **Storage & databases → D1**, crie um banco chamado `cred-abastece` e aplique o SQL de [migrations/0001_accounts.sql](migrations/0001_accounts.sql) uma vez. Use o console do banco para executar os comandos, ou rode da raiz do repositório com Wrangler autenticado:
